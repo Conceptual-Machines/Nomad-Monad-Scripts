@@ -1,14 +1,14 @@
 -- @description SideFX - Smart FX Container Manager
 -- @author Nomad Monad
--- @version 0.1.0
+-- @version 0.2.0
 -- @provides
 --   [nomain] lib/*.lua
--- @link https://github.com/lucaromagnoli/Nomad-Monad-Scripts
+-- @link https://github.com/Conceptual-Machines/Nomad-Monad-Scripts
 -- @about
 --   # SideFX
---   
+--
 --   Smart FX container management for Reaper 7+.
---   
+--
 --   Features:
 --   - Visual rack-style FX chain view
 --   - One-click parallel chain creation
@@ -16,6 +16,9 @@
 --   - Container routing diagnostics
 --
 -- @changelog
+--   v0.2.0 - ReaWrap integration
+--     + Using ReaWrap ImGui wrapper
+--     + Cleaner code structure
 --   v0.1.0 - Initial release
 --     + Container visualization
 --     + Parallel rack creation
@@ -24,25 +27,33 @@
 
 local r = reaper
 
--- Setup paths
-local script_path = ({ r.get_action_context() })[2]:match('^.+[\\//]')
-package.path = script_path .. "?.lua;" .. package.path
+--------------------------------------------------------------------------------
+-- Path Setup
+--------------------------------------------------------------------------------
 
--- Load modules
+local script_path = ({ r.get_action_context() })[2]:match('^.+[\\//]')
+local reawrap_path = script_path .. "../ReaWrap/lua/"
+
+-- Add ReaWrap to path
+package.path = script_path .. "?.lua;"
+    .. reawrap_path .. "?.lua;"
+    .. reawrap_path .. "?/init.lua;"
+    .. package.path
+
+--------------------------------------------------------------------------------
+-- Imports
+--------------------------------------------------------------------------------
+
+local imgui = require('imgui')
+local Window = require('imgui.window').Window
+local theme = require('imgui.theme')
 local container = require('lib.container')
 local routing = require('lib.routing')
 
 --------------------------------------------------------------------------------
--- ImGui Setup
+-- UI State
 --------------------------------------------------------------------------------
 
-local ctx = nil
-local WINDOW_FLAGS = r.ImGui_WindowFlags_None()
-local WINDOW_TITLE = "SideFX"
-local WINDOW_WIDTH = 400
-local WINDOW_HEIGHT = 500
-
--- UI State
 local state = {
     track = nil,
     track_name = "No track selected",
@@ -93,130 +104,110 @@ local function clear_selection()
     state.selected_fx = {}
 end
 
+local function get_selected_count()
+    local count = 0
+    for _ in pairs(state.selected_fx) do
+        count = count + 1
+    end
+    return count
+end
+
 --------------------------------------------------------------------------------
 -- UI Components
 --------------------------------------------------------------------------------
 
-local function draw_fx_item(fx_info)
+local function draw_fx_item(ctx, fx_info)
     local indent = string.rep("  ", fx_info.depth)
     local icon = fx_info.is_container and "📦 " or "🔌 "
     local label = indent .. icon .. fx_info.name
-    
+
     local is_selected = state.selected_fx[fx_info.fx_idx] == true
-    
-    if r.ImGui_Selectable(ctx, label, is_selected) then
+
+    if ctx:selectable(label, is_selected) then
         -- Shift+click for multi-select
-        if r.ImGui_IsKeyDown(ctx, r.ImGui_Mod_Shift()) then
+        if ctx:is_key_down(imgui.Key.Shift()) then
             toggle_fx_selection(fx_info.fx_idx)
         else
             clear_selection()
             state.selected_fx[fx_info.fx_idx] = true
         end
     end
-    
+
     -- Double-click to open FX window
-    if r.ImGui_IsItemHovered(ctx) and r.ImGui_IsMouseDoubleClicked(ctx, 0) then
+    if ctx:is_item_hovered() and ctx:is_mouse_double_clicked(0) then
         r.TrackFX_Show(state.track, fx_info.fx_idx, 3) -- Show floating window
     end
 end
 
-local function draw_fx_list()
-    if r.ImGui_BeginChild(ctx, "FXList", 0, -80, r.ImGui_ChildFlags_Border()) then
+local function draw_fx_list(ctx)
+    if ctx:begin_child("FXList", 0, -80, imgui.ChildFlags.Border()) then
         if #state.fx_list == 0 then
-            r.ImGui_TextDisabled(ctx, "No FX on track")
+            ctx:text_disabled("No FX on track")
         else
             for _, fx_info in ipairs(state.fx_list) do
-                draw_fx_item(fx_info)
+                draw_fx_item(ctx, fx_info)
             end
         end
-        r.ImGui_EndChild(ctx)
+        ctx:end_child()
     end
 end
 
-local function draw_action_buttons()
-    local selected_count = 0
-    for _ in pairs(state.selected_fx) do
-        selected_count = selected_count + 1
-    end
-    
+local function draw_action_buttons(ctx)
+    local selected_count = get_selected_count()
     local has_selection = selected_count >= 2
-    
+
     -- Parallel Rack button
-    if not has_selection then
-        r.ImGui_BeginDisabled(ctx)
-    end
-    
-    if r.ImGui_Button(ctx, "⫴ Parallel Rack", 120, 0) then
-        local indices = get_selected_fx_indices()
-        if #indices >= 2 then
-            routing.create_parallel_rack(state.track, indices)
-            clear_selection()
-            refresh_fx_list()
+    ctx:with_disabled(not has_selection, function()
+        if ctx:button("⫴ Parallel Rack", 120, 0) then
+            local indices = get_selected_fx_indices()
+            if #indices >= 2 then
+                routing.create_parallel_rack(state.track, indices)
+                clear_selection()
+                refresh_fx_list()
+            end
         end
-    end
-    if r.ImGui_IsItemHovered(ctx, r.ImGui_HoveredFlags_AllowWhenDisabled()) then
-        r.ImGui_SetTooltip(ctx, "Create parallel chain from selected FX (select 2+)")
-    end
-    
-    if not has_selection then
-        r.ImGui_EndDisabled(ctx)
-    end
-    
-    r.ImGui_SameLine(ctx)
-    
+    end)
+    ctx:help_marker("Create parallel chain from selected FX (select 2+)")
+
+    ctx:same_line()
+
     -- Instrument Layer button
-    if not has_selection then
-        r.ImGui_BeginDisabled(ctx)
-    end
-    
-    if r.ImGui_Button(ctx, "🎹 Instrument Layer", 120, 0) then
-        local indices = get_selected_fx_indices()
-        if #indices >= 2 then
-            routing.create_instrument_layer(state.track, indices)
-            clear_selection()
-            refresh_fx_list()
+    ctx:with_disabled(not has_selection, function()
+        if ctx:button("🎹 Instrument Layer", 120, 0) then
+            local indices = get_selected_fx_indices()
+            if #indices >= 2 then
+                routing.create_instrument_layer(state.track, indices)
+                clear_selection()
+                refresh_fx_list()
+            end
         end
-    end
-    if r.ImGui_IsItemHovered(ctx, r.ImGui_HoveredFlags_AllowWhenDisabled()) then
-        r.ImGui_SetTooltip(ctx, "Create instrument layer with proper routing (select 2+)")
-    end
-    
-    if not has_selection then
-        r.ImGui_EndDisabled(ctx)
-    end
-    
-    r.ImGui_SameLine(ctx)
-    
+    end)
+    ctx:help_marker("Create instrument layer with proper routing (select 2+)")
+
+    ctx:same_line()
+
     -- Serial Chain button
-    if not has_selection then
-        r.ImGui_BeginDisabled(ctx)
-    end
-    
-    if r.ImGui_Button(ctx, "→ Chain", 80, 0) then
-        local indices = get_selected_fx_indices()
-        if #indices >= 1 then
-            routing.create_serial_chain(state.track, indices)
-            clear_selection()
-            refresh_fx_list()
+    ctx:with_disabled(not has_selection, function()
+        if ctx:button("→ Chain", 80, 0) then
+            local indices = get_selected_fx_indices()
+            if #indices >= 1 then
+                routing.create_serial_chain(state.track, indices)
+                clear_selection()
+                refresh_fx_list()
+            end
         end
-    end
-    if r.ImGui_IsItemHovered(ctx, r.ImGui_HoveredFlags_AllowWhenDisabled()) then
-        r.ImGui_SetTooltip(ctx, "Group selected FX into a container")
-    end
-    
-    if not has_selection then
-        r.ImGui_EndDisabled(ctx)
-    end
+    end)
+    ctx:help_marker("Group selected FX into a container")
 end
 
-local function draw_toolbar()
-    if r.ImGui_Button(ctx, "🔄 Refresh") then
+local function draw_toolbar(ctx)
+    if ctx:button("🔄 Refresh") then
         refresh_fx_list()
     end
-    
-    r.ImGui_SameLine(ctx)
-    
-    if r.ImGui_Button(ctx, "🔍 Diagnose") then
+
+    ctx:same_line()
+
+    if ctx:button("🔍 Diagnose") then
         -- Find containers and diagnose them
         for _, fx_info in ipairs(state.fx_list) do
             if fx_info.is_container then
@@ -229,13 +220,11 @@ local function draw_toolbar()
             end
         end
     end
-    if r.ImGui_IsItemHovered(ctx) then
-        r.ImGui_SetTooltip(ctx, "Check containers for routing issues")
-    end
-    
-    r.ImGui_SameLine(ctx)
-    
-    if r.ImGui_Button(ctx, "🔧 Auto-Fix") then
+    ctx:help_marker("Check containers for routing issues")
+
+    ctx:same_line()
+
+    if ctx:button("🔧 Auto-Fix") then
         for _, fx_info in ipairs(state.fx_list) do
             if fx_info.is_container then
                 local fixed = routing.auto_fix_container(state.track, fx_info.fx_idx)
@@ -246,28 +235,27 @@ local function draw_toolbar()
         end
         refresh_fx_list()
     end
-    if r.ImGui_IsItemHovered(ctx) then
-        r.ImGui_SetTooltip(ctx, "Automatically fix detected routing issues")
-    end
-    
-    r.ImGui_SameLine(ctx)
-    r.ImGui_Spacing(ctx)
-    r.ImGui_SameLine(ctx)
-    
-    _, state.show_debug = r.ImGui_Checkbox(ctx, "Debug", state.show_debug)
+    ctx:help_marker("Automatically fix detected routing issues")
+
+    ctx:same_line()
+    ctx:spacing()
+    ctx:same_line()
+
+    local _, show_debug = ctx:checkbox("Debug", state.show_debug)
+    state.show_debug = show_debug
 end
 
-local function draw_debug_panel()
+local function draw_debug_panel(ctx)
     if not state.show_debug then
         return
     end
-    
-    if r.ImGui_CollapsingHeader(ctx, "Debug Info") then
-        r.ImGui_Text(ctx, string.format("Track: %s", state.track_name))
-        r.ImGui_Text(ctx, string.format("FX Count: %d", #state.fx_list))
-        r.ImGui_Text(ctx, string.format("Selected: %d", #get_selected_fx_indices()))
-        
-        if r.ImGui_Button(ctx, "Print Structure to Console") then
+
+    if ctx:collapsing_header("Debug Info") then
+        ctx:text_fmt("Track: %s", state.track_name)
+        ctx:text_fmt("FX Count: %d", #state.fx_list)
+        ctx:text_fmt("Selected: %d", get_selected_count())
+
+        if ctx:button("Print Structure to Console") then
             if state.track then
                 r.ShowConsoleMsg("\n=== SideFX: FX Structure ===\n")
                 container.debug_print_structure(state.track)
@@ -278,53 +266,12 @@ local function draw_debug_panel()
 end
 
 --------------------------------------------------------------------------------
--- Main Loop
+-- Main Window
 --------------------------------------------------------------------------------
 
-local function frame()
-    -- Check for track changes
-    local track, name = get_selected_track()
-    if track ~= state.track then
-        state.track = track
-        state.track_name = name
-        clear_selection()
-        refresh_fx_list()
-    end
-    
-    -- Set up window
-    r.ImGui_SetNextWindowSize(ctx, WINDOW_WIDTH, WINDOW_HEIGHT, r.ImGui_Cond_FirstUseEver())
-    
-    local visible, open = r.ImGui_Begin(ctx, WINDOW_TITLE, true, WINDOW_FLAGS)
-    
-    if visible then
-        -- Header
-        r.ImGui_Text(ctx, "Track: " .. state.track_name)
-        r.ImGui_Separator(ctx)
-        
-        -- Toolbar
-        draw_toolbar()
-        r.ImGui_Separator(ctx)
-        
-        -- FX List
-        draw_fx_list()
-        
-        -- Action buttons
-        draw_action_buttons()
-        
-        -- Debug panel
-        draw_debug_panel()
-        
-        r.ImGui_End(ctx)
-    end
-    
-    if open then
-        r.defer(frame)
-    end
-end
-
-local function init()
-    -- Check for ImGui
-    if not r.ImGui_CreateContext then
+local function main()
+    -- Check for ReaImGui
+    if not imgui.is_available() then
         r.ShowMessageBox(
             "SideFX requires the ReaImGui extension.\n\nPlease install it via ReaPack.",
             "SideFX - Missing Dependency",
@@ -332,18 +279,53 @@ local function init()
         )
         return
     end
-    
-    -- Create ImGui context
-    ctx = r.ImGui_CreateContext(WINDOW_TITLE)
-    
-    -- Initial state
+
+    -- Initialize state
     state.track, state.track_name = get_selected_track()
     refresh_fx_list()
-    
-    -- Start main loop
-    r.defer(frame)
+
+    -- Create and run the main window
+    Window.run({
+        title = "SideFX",
+        width = 400,
+        height = 500,
+        data = state,
+
+        on_draw = function(self, ctx)
+            -- Apply theme
+            theme.Reaper:apply(ctx)
+
+            -- Check for track changes
+            local track, name = get_selected_track()
+            if track ~= state.track then
+                state.track = track
+                state.track_name = name
+                clear_selection()
+                refresh_fx_list()
+            end
+
+            -- Header
+            ctx:text("Track: " .. state.track_name)
+            ctx:separator()
+
+            -- Toolbar
+            draw_toolbar(ctx)
+            ctx:separator()
+
+            -- FX List
+            draw_fx_list(ctx)
+
+            -- Action buttons
+            draw_action_buttons(ctx)
+
+            -- Debug panel
+            draw_debug_panel(ctx)
+
+            -- Unapply theme
+            theme.Reaper:unapply(ctx)
+        end,
+    })
 end
 
 -- Run
-init()
-
+main()
